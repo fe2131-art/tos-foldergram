@@ -1,0 +1,160 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Foldergram 1.4.2 is a local-first,
+    # Instagram-inspired photo and video
+    # gallery for folders on this NAS:
+    # home feed, Reels, Library, folder
+    # profiles, stories, likes and
+    # collections over media you place in
+    # the gallery folder below. Packaged
+    # from the upstream author's own
+    # Docker Hub image
+    # sajjadalis/foldergram:1.4.2,
+    # version-pinned for amd64 and arm64
+    # (verified from the Docker Hub API;
+    # the image labels name the upstream
+    # source repository and revision),
+    # not latest. One container with an
+    # embedded SQLite index and ffmpeg
+    # inside the image; no external
+    # database or service is needed.
+    # Licence: AGPL-3.0-only (upstream
+    # LICENSE bundled verbatim as
+    # upstream-LICENSE.txt). The
+    # Foldergram name belongs to its
+    # owner; this package runs the
+    # unmodified upstream image under
+    # its own name and does not suggest
+    # endorsement by the upstream
+    # author. The icon is drawn for
+    # this package and is not the
+    # upstream logo.
+    image: sajjadalis/foldergram:1.4.2
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # Runs as the unprivileged user 1000
+    # from the start, with no root
+    # phase: the wrapper below creates
+    # the data folders, generates the
+    # initial admin password file and
+    # starts the server directly with
+    # node (the upstream pnpm start is
+    # only a migrate-then-serve chain).
+    # /app is world-readable in the
+    # image and every write target is
+    # inside the app data folder
+    # mounted at /app/data.
+    user: "1000:1000"
+    # Everything Foldergram stores lives
+    # in the app data folder: gallery/
+    # (put one subfolder of photos or
+    # videos per album there; files
+    # directly in gallery/ are ignored),
+    # db/gallery.sqlite (index, likes,
+    # collections, password hashes,
+    # sessions, settings), thumbnails/,
+    # previews/, hls-cache/ (temporary
+    # video segments), scan-errors/ and
+    # admin-password.txt (below).
+    # Deleting the app data folder
+    # deletes them all, including the
+    # media you copied into gallery/
+    # (disclosed in all 26 languages).
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__:/app/data
+    # Web port only (4141 inside the
+    # container, the image's own port):
+    # open http://<NAS>:19021/ and sign
+    # in with the generated admin
+    # password below. This is plain
+    # HTTP with no TLS of its own: keep
+    # it on a trusted LAN or behind
+    # your own reverse proxy or VPN,
+    # and do not expose it directly to
+    # the internet. Only this one host
+    # port is published.
+    ports:
+      - "19021:4141"
+    # Authentication: upstream defaults
+    # to no password at all, so this
+    # package generates a random admin
+    # password on first start into
+    # admin-password.txt in the app
+    # data folder (mode 600, never
+    # printed to the log) and hands it
+    # to the app through its own
+    # INITIAL_ADMIN_PASSWORD_FILE
+    # mechanism before the server
+    # listens, so there is no claim
+    # window and no default or
+    # packaged credential. Open that
+    # file with the NAS file manager
+    # to sign in; if you later change
+    # the admin password in Settings,
+    # the file keeps the initial value
+    # only. Viewer access stays off
+    # (admin-only) until you enable a
+    # viewer password or public
+    # browsing in Settings yourself;
+    # folder share links you create
+    # are link-based, so treat them
+    # like passwords. While the
+    # password file exists, upstream
+    # blocks disabling password
+    # protection in Settings.
+    # Third-party API disclosure:
+    # local folders need no remote API
+    # and nothing is uploaded; the
+    # optional Immich integration is
+    # not configured in this package
+    # (no Immich URL or API key), so
+    # no Immich server is contacted
+    # unless you connect one yourself
+    # in Settings, in which case the
+    # NAS talks to that server with
+    # the API key you enter. Places
+    # labelling is offline. No
+    # analytics, telemetry or version
+    # check is sent.
+    environment:
+      - DATA_ROOT=/app/data
+      - IMAGE_DETAIL_SOURCE=preview
+      - DERIVATIVE_MODE=eager
+      - VIDEO_DELIVERY_MODE=streaming
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        umask 077
+        mkdir -p /app/data/gallery /app/data/db /app/data/thumbnails /app/data/previews /app/data/hls-cache
+        if [ ! -s /app/data/admin-password.txt ] && [ ! -s /app/data/db/gallery.sqlite ]; then
+          head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > /app/data/admin-password.txt
+          chmod 600 /app/data/admin-password.txt
+          echo "Foldergram: generated the initial admin password in admin-password.txt in the app data folder (mode 600, not printed)"
+        fi
+        if [ -s /app/data/admin-password.txt ]; then
+          INITIAL_ADMIN_PASSWORD_FILE=/app/data/admin-password.txt
+          export INITIAL_ADMIN_PASSWORD_FILE
+        fi
+        node server/dist/scripts/migrate.js && exec node server/dist/index.js
+    healthcheck:
+      # Real probe of the app's own
+      # unauthenticated /api/health
+      # endpoint with the image's own
+      # node (the image has no wget or
+      # curl); it answers 200 only when
+      # the web stack and storage are
+      # up. The proxy variables are
+      # unset first so the probe always
+      # stays on loopback.
+      test: ["CMD-SHELL", "unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; node -e \"fetch('http://127.0.0.1:4141/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 19021
+    protocol: http
